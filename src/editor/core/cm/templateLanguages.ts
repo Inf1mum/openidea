@@ -140,13 +140,16 @@ export function templateInjection(resolve: TemplateLanguageResolver) {
 type JavaScriptConfig = NonNullable<Parameters<typeof javascript>[0]>;
 
 /** A complete JSX element ends in `</tag>`, `</>` or `<tag/>`; nothing else produces these. */
-const JSX_CLOSE_MARKER = /<\/|\/>/;
+const JSX_CLOSE_MARKERS = ["</", "/>"];
 
 /** Whether `input` holds a JSX close marker, read in overlapping windows (a marker may straddle one). */
 function hasJsxCloseMarker(input: Input): boolean {
-  const window = 1 << 16;
-  for (let at = 0; at < input.length; at += window - 1) {
-    if (JSX_CLOSE_MARKER.test(input.read(at, Math.min(input.length, at + window)))) return true;
+  const length = input.length;
+  // One read for ordinary files; windows past a megabyte keep each read bounded.
+  const window = length <= 1 << 20 ? length : 1 << 20;
+  for (let at = 0; at < length; at += window - 1) {
+    const chunk = input.read(at, Math.min(length, at + window));
+    for (const marker of JSX_CLOSE_MARKERS) if (chunk.includes(marker)) return true;
   }
   return false;
 }
