@@ -11,9 +11,16 @@ export interface SharedBuildModel {
   model: BuildModel | null;
   /** Gradle tool window's "Offline" toggle. */
   gradleOffline: boolean;
+  /** Maven tool window's "Skip Tests" toggle. */
+  mavenSkipTests: boolean;
 }
 
-export const useBuildModel = create<SharedBuildModel>(() => ({ root: null, model: null, gradleOffline: false }));
+export const useBuildModel = create<SharedBuildModel>(() => ({
+  root: null,
+  model: null,
+  gradleOffline: false,
+  mavenSkipTests: false,
+}));
 
 export function buildToolProjectDirectory(root: string, dir: string): string {
   const prefix = root.endsWith("/") ? root : `${root}/`;

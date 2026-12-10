@@ -96,8 +96,14 @@ export const useBuild = create<BuildState>(() => ({
 useBuild.subscribe((s) => {
   const shared = useBuildModel.getState();
   const gradleOffline = s.settings.gradle.offline;
-  if (shared.root !== s.root || shared.model !== s.model || shared.gradleOffline !== gradleOffline)
-    useBuildModel.setState({ root: s.root, model: s.model, gradleOffline });
+  const mavenSkipTests = s.settings.maven.skipTests;
+  if (
+    shared.root !== s.root ||
+    shared.model !== s.model ||
+    shared.gradleOffline !== gradleOffline ||
+    shared.mavenSkipTests !== mavenSkipTests
+  )
+    useBuildModel.setState({ root: s.root, model: s.model, gradleOffline, mavenSkipTests });
 });
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import { allActions, executeAction, isActionEnabled, registerAction } from "@/platform/actions";
+import { useBuildModel } from "@/platform/buildModel";
 import { getContext, setContext } from "@/platform/context";
 import type { BuildModel, RunConfig } from "@/platform/ipc";
 import { useContributions } from "@/workbench/contributions";
@@ -95,6 +96,7 @@ describe("build tools feature", () => {
     await executeAction("maven.toggleSkipTests");
     await executeAction("maven.toggleOffline");
     expect(useBuild.getState().settings.maven).toMatchObject({ offline: true, skipTests: true });
+    expect(useBuildModel.getState().mavenSkipTests).toBe(true);
     expect(JSON.parse(localStorage.getItem("openidea.buildTools:/p")!).maven.skipTests).toBe(true);
     expect(
       allActions()
