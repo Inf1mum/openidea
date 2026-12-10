@@ -219,17 +219,21 @@ describe("OS file imports", () => {
     expect(fs.nodes.get("/p/target/local.txt")).toEqual({ kind: "file", size: button === "overwrite" ? 6 : 3 });
   });
 
-  it("applies one answer to the remaining conflicts and never overwrites a folder", async () => {
+  it("applies one answer to the remaining conflicts, replacing files and folders alike", async () => {
     await fs.createFileBytes("/p/target/local.txt", new Uint8Array(3));
-    await fs.createDir("/p/target/dir");
-    await fs.createDir("/p/dir");
+    await fs.createFileBytes("/p/target/dir/old.txt", new Uint8Array(4));
+    await fs.createFileBytes("/p/dir/new.txt", new Uint8Array(5));
     await loadDir("/p/target");
     const imported = vi.spyOn(fs, "importLocal");
+    const deleted = vi.spyOn(fs, "delete");
     askMock.mockResolvedValueOnce({ button: "overwrite", checked: true });
     await importExternal(["/p/local.txt", "/p/dir"], "/p/target");
     expect(askMock).toHaveBeenCalledTimes(1);
     expect(askMock).toHaveBeenCalledWith(expect.objectContaining({ checkbox: "Do this for the other conflicts" }));
-    expect(imported.mock.calls.map((c) => c[1])).toEqual(["/p/target/local.txt", "/p/target/dir copy"]);
+    expect(imported.mock.calls.map((c) => c[1])).toEqual(["/p/target/local.txt", "/p/target/dir"]);
+    expect(deleted.mock.calls.map((c) => c[0])).toEqual(["/p/target/local.txt", "/p/target/dir"]);
+    expect(fs.nodes.has("/p/target/dir/new.txt")).toBe(true);
+    expect(fs.nodes.has("/p/target/dir/old.txt")).toBe(false);
   });
 
   it("stops the import when the conflict question is cancelled", async () => {

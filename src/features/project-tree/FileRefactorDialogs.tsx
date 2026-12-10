@@ -54,8 +54,11 @@ export type FileRefactorRequest =
       dir?: boolean;
       /** Save As always opens the copy without changing the remembered Copy option. */
       forceOpenInEditor?: boolean;
-      /** Copies into `target` (`name`: the single item's new name); false keeps the dialog open. */
-      copy: (target: string, name: string | null, openInEditor: boolean) => Promise<boolean>;
+      /**
+       * Copies into `target` (`name`: the single item's new name); false keeps the dialog open.
+       * `overwrite` replaces an existing entry of the same name instead of refusing it.
+       */
+      copy: (target: string, name: string | null, openInEditor: boolean, overwrite?: boolean) => Promise<boolean>;
     };
 
 const useRequest = create<{ request: (FileRefactorRequest & { seq: number }) | null }>(() => ({ request: null }));
@@ -479,6 +482,7 @@ function CopyDialog({ request }: { request: Extract<FileRefactorRequest, { kind:
       return false;
     }
   });
+  const [overwrite, setOverwrite] = useState(false);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -492,9 +496,14 @@ function CopyDialog({ request }: { request: Extract<FileRefactorRequest, { kind:
   }, []);
   const nameError = (siblings: string[]) =>
     single ? validateName(name, { siblings, caseInsensitive, windows: hostOs() === "windows" }).error : null;
+  const nameTaken = !!single && !name.includes("/") && taken.names.some((n) => fold(n) === fold(name));
+  const overwritable = !!single && !(dest === parentOf(single) && fold(name) === fold(nameOf(single)));
+  const canOverwrite = overwrite && nameTaken && overwritable;
   const error = request.paths.some((p) => isSameOrInside(dest, p) && dest !== parentOf(p))
     ? "Cannot copy a folder into itself"
-    : nameError(taken.names);
+    : nameError(taken.names) && !canOverwrite
+      ? nameError(taken.names)
+      : null;
   const sourceName = single ? nameOf(single) : null;
   const count = request.paths.length;
   const subject = sourceName
@@ -512,11 +521,11 @@ function CopyDialog({ request }: { request: Extract<FileRefactorRequest, { kind:
       }
     }
     setBusy(true);
-    if (nameError(await taken.load())) {
+    if (nameError(await taken.load()) && !canOverwrite) {
       setBusy(false);
       return;
     }
-    const ok = await request.copy(dest, single ? name : null, openInEditor && !request.dir);
+    const ok = await request.copy(dest, single ? name : null, openInEditor && !request.dir, canOverwrite);
     setBusy(false);
     if (ok) closeFileRefactorDialog();
   };
@@ -576,6 +585,14 @@ function CopyDialog({ request }: { request: Extract<FileRefactorRequest, { kind:
               <div className={styles.error} role="alert">
                 {browseError ?? error}
               </div>
+            )}
+            {nameTaken && overwritable && (
+              <Checkbox
+                label={request.dir ? "Overwrite existing folder" : "Overwrite existing file"}
+                checked={overwrite}
+                disabled={busy}
+                onChange={setOverwrite}
+              />
             )}
           </div>
         </div>

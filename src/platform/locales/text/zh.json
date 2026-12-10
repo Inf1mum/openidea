@@ -10612,6 +10612,8 @@
   "Move {count} items": "移动 {count} 个项目",
   "Browse for target directory": "浏览目标目录",
   "Select Target Directory": "选择目标目录",
+  "Overwrite existing file": "覆盖现有文件",
+  "Overwrite existing folder": "覆盖现有文件夹",
   "Cannot move a folder into itself": "不能将文件夹移动到自身目录中",
   "Already in this directory": "已在此目录中",
   "Resize left merge pane": "调整左侧合并窗格宽度",

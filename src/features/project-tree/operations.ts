@@ -809,8 +809,8 @@ function openCopyDialogFor(paths: string[], target: string, dir?: boolean, force
     target,
     dir,
     forceOpenInEditor,
-    copy: async (to, name, openInEditor) => {
-      const first = await copyDialogPaths(paths, to, name, dir);
+    copy: async (to, name, openInEditor, overwrite) => {
+      const first = await copyDialogPaths(paths, to, name, dir, overwrite === true);
       if (typeof first === "string" && openInEditor) void openFile(first, { focus: true });
       return !!first;
     },
@@ -823,12 +823,25 @@ async function copyDialogPaths(
   target: string,
   name: string | null,
   dir?: boolean,
+  overwrite = false,
 ): Promise<string | boolean> {
   const source = !dir && paths.length === 1 ? paths[0]! : null;
-  if (!source) return transfer(paths, target, "copy", name ?? undefined);
+  if (!source) return transfer(paths, target, "copy", name ?? undefined, "project", overwrite);
   const to = joinPath(target, name ?? nameOf(source));
   try {
-    const copied = await maybeEditorService()?.copyAs?.(source, to);
+    let copied: boolean | null | undefined;
+    try {
+      copied = await maybeEditorService()?.copyAs?.(source, to);
+    } catch (e) {
+      if (!overwrite || to === source || !(e instanceof IpcError && e.kind === "alreadyExists")) throw e;
+      const skipped = await replaceFile(to, async () => {
+        const again = await maybeEditorService()?.copyAs?.(source, to);
+        if (again === undefined || again === null) throw e;
+        return again ? [] : ["source"];
+      });
+      if (skipped.length) return false;
+      copied = true;
+    }
     if (copied === undefined || copied === null) return transfer(paths, target, "copy", name ?? undefined);
     if (!copied) return false;
     notifyFileOperation({ kind: "created", paths: [to] });
@@ -845,8 +858,9 @@ async function copyDialogPaths(
 }
 
 /**
- * Replaces the file at `path` with what `write` puts there. The old file goes to the Trash and Local
- * History, like any delete, and comes back when `write` fails or reports what it skipped.
+ * Replaces the file or folder at `path` with what `write` puts there. The old item goes to the
+ * Trash and Local History, like any delete, and comes back when `write` fails or reports what
+ * it skipped.
  */
 async function replaceFile(path: string, write: () => Promise<string[]>): Promise<string[]> {
   const restore = await projectFs(get().root ?? "/").delete(path);
@@ -871,9 +885,10 @@ async function replaceFile(path: string, write: () => Promise<string[]>): Promis
 type ConflictChoice = "overwrite" | "skip" | "copy";
 
 /**
- * A file dropped or pasted from outside the project whose name is taken in `target`: replace
- * the existing one, skip it, or keep both under a new name (`Foo copy.kt`). A folder can't
- * be overwritten. `null` cancels the rest of the import.
+ * A file or folder dropped or pasted from outside the project whose name is taken in `target`:
+ * replace the existing one, skip it, or keep both under a new name (`Foo copy.kt`). Overwriting
+ * a folder replaces it with the incoming one; the old one goes to the Trash and comes back when
+ * the copy fails. `null` cancels the rest of the import.
  */
 async function askNameConflict(
   name: string,
@@ -887,7 +902,7 @@ async function askNameConflict(
     body: tx`${name} already exists in ${folder}.`,
     icon: "warning",
     buttons: [
-      ...(dir ? [] : [{ id: "overwrite", label: "Overwrite" }]),
+      { id: "overwrite", label: "Overwrite" },
       { id: "skip", label: "Skip" },
       { id: "copy", label: "Create Copy", primary: true },
     ],
@@ -903,6 +918,7 @@ async function askNameConflict(
  * get a non-conflicting name (`Foo copy.kt`); moves refuse to overwrite. Files
  * from outside the project (`local`) whose name is taken ask first: overwrite,
  * skip or keep both; one that is already in `target` just gets a copy there.
+ * `overwrite` replaces a taken destination name instead of renaming the copy.
  * Returns whether anything changed (for copies: the first copy's path).
  */
 export async function transfer(
@@ -911,6 +927,7 @@ export async function transfer(
   mode: "move" | "copy",
   name?: string,
   source: "project" | "local" = "project",
+  overwrite = false,
 ): Promise<string | boolean> {
   paths = assetPaths(paths);
   if (mode === "move") return moveInto(paths, target);
@@ -972,9 +989,10 @@ export async function transfer(
           if (answer.all) forAll = choice;
         }
         if (choice === "skip") continue;
-        // A folder is never overwritten: "for all" keeps both instead.
-        replace = choice === "overwrite" && !folder;
+        replace = choice === "overwrite";
         if (replace) finalName = name;
+      } else if (overwrite && isTaken(finalName)) {
+        replace = true;
       }
       const to = joinPath(target, finalName);
       try {
@@ -985,8 +1003,12 @@ export async function transfer(
           errors.push(...skipped);
           if (replace && skipped.length) continue;
         } else {
+          const write = async () => {
+            await fs.copy(src, to);
+            return [];
+          };
           // oxlint-disable-next-line no-await-in-loop -- copies pick conflict-free names from the shared taken set
-          await fs.copy(src, to);
+          await (replace ? replaceFile(to, write) : write());
           if (!srcIsDir)
             // oxlint-disable-next-line no-await-in-loop -- the Java type rename follows this copy, before the next source
             await renameCopiedJavaType(src, to).catch(() => undefined);

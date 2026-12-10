@@ -232,3 +232,129 @@ describe("an overwrite that fails", () => {
     );
   });
 });
+
+describe("the Copy dialog's overwrite option", () => {
+  async function copyTakenTo(dest: string, copyAs: ReturnType<typeof vi.fn>) {
+    provideEditorService({ copyAs, openFile: vi.fn() } as unknown as EditorService);
+    render(<FileRefactorDialogHost />);
+    act(() => openCopyDialog([node("/p/src/a.txt")]));
+    fireEvent.change(await screen.findByLabelText("Target directory"), { target: { value: dest } });
+    fireEvent.change(screen.getByLabelText("New name"), { target: { value: "a.txt" } });
+    await screen.findByRole("alert");
+    return screen.getByRole("button", { name: "OK" });
+  }
+
+  it("replaces the existing file only once the option is chosen", async () => {
+    const copyAs = vi.fn(async () => true);
+    const deleted = vi.spyOn(fs, "delete");
+    const ok = await copyTakenTo("/p/other", copyAs);
+    expect(ok).toBeDisabled();
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Overwrite existing file" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(ok).toBeEnabled();
+    fireEvent.click(ok);
+    await waitFor(() => expect(copyAs).toHaveBeenCalledExactlyOnceWith("/p/src/a.txt", "/p/other/a.txt"));
+    expect(deleted).not.toHaveBeenCalled();
+  });
+
+  it("deletes the existing file before the buffer copy retries after refusing it", async () => {
+    const copyAs = vi
+      .fn()
+      .mockRejectedValueOnce(new IpcError({ kind: "alreadyExists", message: "/p/other/a.txt already exists" }))
+      .mockImplementationOnce(async (_from: string, to: string) => {
+        await fs.createFileBytes(to, new TextEncoder().encode("content"));
+        return true;
+      });
+    const ok = await copyTakenTo("/p/other", copyAs);
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Overwrite existing file" }));
+    fireEvent.click(ok);
+    await waitFor(() => expect(copyAs).toHaveBeenCalledTimes(2));
+    expect(size("/p/other/a.txt")).toBe(7);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("is not offered when the copy would replace its own source", async () => {
+    const copyAs = vi.fn(async () => true);
+    provideEditorService({ copyAs, openFile: vi.fn() } as unknown as EditorService);
+    render(<FileRefactorDialogHost />);
+    act(() => openCopyDialog([node("/p/src/a.txt")]));
+    fireEvent.change(await screen.findByLabelText("New name"), { target: { value: "a.txt" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("already exists");
+    expect(screen.queryByRole("checkbox", { name: "Overwrite existing file" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+  });
+});
+
+describe("a copy that overwrites", () => {
+  it("replaces a taken name instead of renaming when asked to", async () => {
+    const deleted = vi.spyOn(fs, "delete");
+    expect(await transfer(["/elsewhere/a.txt"], "/p/src", "copy", "a.txt", "project", true)).toBe("/p/src/a.txt");
+    expect(size("/p/src/a.txt")).toBe(11);
+    expect(fs.nodes.has("/p/src/a copy.txt")).toBe(false);
+    expect(deleted).toHaveBeenCalledExactlyOnceWith("/p/src/a.txt");
+  });
+
+  it("keeps the renamed copy without the option", async () => {
+    const deleted = vi.spyOn(fs, "delete");
+    expect(await transfer(["/elsewhere/a.txt"], "/p/src", "copy")).toBe("/p/src/a copy.txt");
+    expect(size("/p/src/a.txt")).toBe(7);
+    expect(size("/p/src/a copy.txt")).toBe(11);
+    expect(deleted).not.toHaveBeenCalled();
+  });
+
+  it("replaces a folder of the same name, old contents and all", async () => {
+    await fs.createFileBytes("/p/other/lib/old.txt", new Uint8Array(3));
+    await fs.createFileBytes("/elsewhere/lib/new.txt", new Uint8Array(4));
+    await loadDir("/p/other");
+    const deleted = vi.spyOn(fs, "delete");
+    expect(await transfer(["/elsewhere/lib"], "/p/other", "copy", "lib", "project", true)).toBe("/p/other/lib");
+    expect(deleted).toHaveBeenCalledExactlyOnceWith("/p/other/lib");
+    expect(fs.nodes.has("/p/other/lib/new.txt")).toBe(true);
+    expect(fs.nodes.has("/p/other/lib/old.txt")).toBe(false);
+  });
+
+  it("brings the old folder back when the overwrite fails", async () => {
+    await fs.createFileBytes("/p/other/lib/old.txt", new Uint8Array(3));
+    await fs.createFileBytes("/elsewhere/lib/new.txt", new Uint8Array(4));
+    await loadDir("/p/other");
+    vi.spyOn(fs, "copy").mockRejectedValue(new Error("disk full"));
+    expect(await transfer(["/elsewhere/lib"], "/p/other", "copy", "lib", "project", true)).toBe(false);
+    expect(fs.nodes.has("/p/other/lib/old.txt")).toBe(true);
+    expect(fs.nodes.has("/p/other/lib/new.txt")).toBe(false);
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ title: "Some items could not be copied", body: "lib: disk full" }),
+    );
+  });
+});
+
+describe("a pasted or dropped folder over an existing folder", () => {
+  beforeEach(async () => {
+    await fs.createFileBytes("/p/src/lib/old.txt", new Uint8Array(3));
+    await fs.createFileBytes("/elsewhere/lib/new.txt", new Uint8Array(4));
+    await loadDir("/p/src", true);
+  });
+
+  it("asks with an Overwrite button and replaces the old folder", async () => {
+    const imported = vi.spyOn(fs, "importLocal");
+    askMock.mockResolvedValue({ button: "overwrite", checked: false });
+    await transfer(["/elsewhere/lib"], "/p/src", "copy", undefined, "local");
+    expect(askMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ title: "Folder Already Exists", checkbox: undefined }),
+    );
+    expect(askMock.mock.calls[0]![0].buttons.map((b: { id: string }) => b.id)).toEqual(["overwrite", "skip", "copy"]);
+    expect(imported).toHaveBeenCalledExactlyOnceWith("/elsewhere/lib", "/p/src/lib", undefined);
+    expect(fs.nodes.has("/p/src/lib/new.txt")).toBe(true);
+    expect(fs.nodes.has("/p/src/lib/old.txt")).toBe(false);
+  });
+
+  it("brings the old folder back when the overwrite fails", async () => {
+    vi.spyOn(fs, "importLocal").mockRejectedValue(new Error("disk full"));
+    askMock.mockResolvedValue({ button: "overwrite", checked: false });
+    expect(await transfer(["/elsewhere/lib"], "/p/src", "copy", undefined, "local")).toBe(false);
+    expect(fs.nodes.has("/p/src/lib/old.txt")).toBe(true);
+    expect(fs.nodes.has("/p/src/lib/new.txt")).toBe(false);
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ title: "Some items could not be copied", body: "lib: disk full" }),
+    );
+  });
+});

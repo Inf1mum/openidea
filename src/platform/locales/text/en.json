@@ -3936,6 +3936,8 @@
   "Move {count} items": "Move {count} items",
   "Browse for target directory": "Browse for target directory",
   "Select Target Directory": "Select Target Directory",
+  "Overwrite existing file": "Overwrite existing file",
+  "Overwrite existing folder": "Overwrite existing folder",
   "Cannot move a folder into itself": "Cannot move a folder into itself",
   "Already in this directory": "Already in this directory",
   "Resize left merge pane": "Resize left merge pane",
