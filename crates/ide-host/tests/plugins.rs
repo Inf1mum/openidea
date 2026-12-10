@@ -7394,10 +7394,11 @@ fn execution_fixture() -> Arc<Fixture> {
 }
 
 #[cfg(unix)]
-fn execution_request(f: &Arc<Fixture>, command: &str) -> (String, WindowRequest) {
+fn execution_request(f: &Arc<Fixture>, command: &str, arg: Option<&str>) -> (String, WindowRequest) {
     let command = command.to_owned();
+    let arg = arg.map(str::to_owned);
     let runner = f.clone();
-    let worker = std::thread::spawn(move || runner.run("execution", &command, None));
+    let worker = std::thread::spawn(move || runner.run("execution", &command, arg.as_deref()));
     let mut request = None;
     assert!(eventually(|| {
         for (client, event) in f.take_events() {
@@ -7421,11 +7422,11 @@ fn execution_request(f: &Arc<Fixture>, command: &str) -> (String, WindowRequest)
 #[test]
 fn api14_stage3_runs_and_terminals_deliver_exactly_one_exit_after_idle_reclamation() {
     let f = execution_fixture();
-    let (run, request) = execution_request(&f, "run");
+    let (run, request) = execution_request(&f, "run", None);
     assert!(matches!(request, WindowRequest::Run { config, .. } if config.args == ["test", "appended"]));
     assert!(f.run("execution", "debug", None).unwrap_err().contains("debugger"));
-    let (terminal, _) = execution_request(&f, "terminal");
-    assert_eq!(execution_request(&f, "terminal").0, terminal);
+    let (terminal, _) = execution_request(&f, "terminal", None);
+    assert_eq!(execution_request(&f, "terminal", None).0, terminal);
     assert!(f.run("execution", "write", None).unwrap_err().contains("running terminal"));
     std::thread::sleep(Duration::from_millis(100));
     f.host.tick();
@@ -7449,6 +7450,54 @@ fn api14_stage3_runs_and_terminals_deliver_exactly_one_exit_after_idle_reclamati
     assert!(f.run("execution", "write", None).unwrap_err().contains("running terminal"));
 }
 
+/// API 1.24: `run.attach-debugger` asks the window to attach to the loopback port of the
+/// plugin's own active run; a run of nobody's is refused.
+#[cfg(unix)]
+#[test]
+fn api14_stage3_attach_debugger_requests_the_window_attach_of_an_own_run() {
+    let f = execution_fixture();
+    let (run, request) = execution_request(&f, "run", None);
+    assert!(
+        matches!(request, WindowRequest::Run { config, .. } if config.extras.params.get("plugin.operation") == Some(&run))
+    );
+    let (_, request) = execution_request(&f, "attach", Some(&format!("{run} java 8000 30000 src/main")));
+    let WindowRequest::AttachDebugger { run: attach_run, debugger, port, timeout_ms, module } = request else {
+        panic!("expected an attach request, got {request:?}");
+    };
+    assert_eq!(attach_run, run);
+    assert_eq!((debugger.as_str(), port, timeout_ms, module.as_deref()), ("java", 8000, Some(30000), Some("src/main")));
+    let err = f.run("execution", "attach", Some("nope java 8000")).unwrap_err();
+    assert!(err.contains("no active run"), "{err}");
+    let other = f
+        .host
+        .run_command(
+            "execution",
+            "attach",
+            Some(&format!("{run} java 8000")),
+            Invocation { client: Some("second".into()), ..f.inv() },
+        )
+        .unwrap_err();
+    assert!(other.message.contains("no active run"), "{:?}", other.message);
+}
+
+/// API 1.24: a pre-1.24 `engines.openidea` is refused by `require_api`, not trapped.
+#[test]
+fn attach_debugger_requires_api_1_24() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("execution-124");
+    copy_dir(&sample("execution"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text.replace("engines.openidea = \"^1.24\"", "engines.openidea = \"^1.23\"");
+    std::fs::write(&manifest, text).unwrap();
+    f.install(&pkg);
+    let err = f.run("execution", "attach", Some("x java 8000")).unwrap_err();
+    assert!(err.contains("set engines.openidea"), "{err}");
+    assert!(err.contains("1.24"), "{err}");
+    let info = f.host.info_of("execution").unwrap();
+    assert_eq!((info.status, info.stats.crashes), (PluginStatus::Active, 0), "the instance lives on");
+}
+
 #[cfg(unix)]
 #[test]
 fn api14_stage3_configurations_test_results_and_content_actions_use_real_exports() {
@@ -7468,7 +7517,7 @@ fn api14_stage3_configurations_test_results_and_content_actions_use_real_exports
         f.host.parse_test_results("main", "plugin:execution:dynamic", "batch".into()).unwrap().unwrap().len(),
         3
     );
-    let (_, request) = execution_request(&f, "content");
+    let (_, request) = execution_request(&f, "content", None);
     assert!(matches!(request, WindowRequest::ContentTab { tab } if tab.key == "config"));
     f.take_events();
     let action = ide_plugin::ContentTabAction {

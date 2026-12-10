@@ -71,7 +71,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.23";
+pub const API_VERSION: &str = "1.24";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -333,6 +333,20 @@ pub trait HostApi: Send + Sync {
         &self,
         _client: &str,
         _id: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("run configuration unavailable".into()))
+    }
+    /// Attaches the IDE debugger to a loopback debug port one of this plugin's runs opened (API 1.24).
+    #[allow(clippy::too_many_arguments)]
+    fn attach_debugger(
+        &self,
+        _client: &str,
+        _id: &str,
+        _kind: &str,
+        _port: u16,
+        _options: crate::PluginAttachOptions,
         _cancel: &CancellationToken,
         _timeout: Duration,
     ) -> Result<(), HostError> {
@@ -3633,13 +3647,13 @@ mod tests {
     fn the_revision_comparison_import_links() {
         let engine = PluginEngine::new().unwrap();
         let fixture = r#"(component
-            (import "openidea:plugin/types@1.23.0" (instance $types
+            (import "openidea:plugin/types@1.24.0" (instance $types
                 (type $error (variant (case "denied" string) (case "stale")
                     (case "not-found" string) (case "invalid" string)
                     (case "cancelled") (case "failed" string)))
                 (export "error" (type (eq $error)))))
             (alias export $types "error" (type $error))
-            (import "openidea:plugin/views@1.23.0" (instance
+            (import "openidea:plugin/views@1.24.0" (instance
                 (export "error" (type $view-error (eq $error)))
                 (type $comparison (record (field "repository" string)
                     (field "left" string) (field "right" string)

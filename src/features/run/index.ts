@@ -62,7 +62,7 @@ import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { debugPluginJava, debugWithAgent, jdwpLaunch } from "./javaDebug";
 import { debugDotnetTest } from "./dotnetDebug";
 import { debugXcodeApp } from "./xcodeDebug";
-import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
+import { attachDebuggerToRun, attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
 import { registerExternalTools } from "./externalTools";
 import { openImport } from "./importConfigs";
@@ -1233,6 +1233,16 @@ export function activate(): () => void {
           }
           throw new Error(`No active run '${id}'`);
         },
+      },
+      {
+        id: "run.pluginAttach",
+        title: "Attach Debugger to Plugin Run",
+        description:
+          "Attaches the debugger to a loopback debug port one of the plugin's runs opened (arg: { run, kind, port, timeoutMs, module })",
+        category: "Run",
+        hidden: true,
+        when: "projectOpen",
+        run: ({ arg }) => attachDebuggerToRun((arg ?? {}) as Parameters<typeof attachDebuggerToRun>[0]),
       },
       {
         id: "run.pluginUpsert",

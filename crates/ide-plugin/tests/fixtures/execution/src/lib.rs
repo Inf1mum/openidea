@@ -53,6 +53,19 @@ impl Plugin for Execution {
             "run" | "debug" => {
                 host::start_run(arg.unwrap_or("detected"), &["appended".into()], id == "debug").map(Some)
             }
+            "attach" => {
+                let parts: Vec<&str> = arg.unwrap_or("").split(' ').collect();
+                let run = parts.first().copied().unwrap_or_default();
+                let kind = parts.get(1).copied().unwrap_or_default();
+                let port: u16 =
+                    parts.get(2).and_then(|p| p.parse::<u16>().ok()).ok_or(Error::Invalid("invalid port".into()))?;
+                let options = RunAttachOptions {
+                    timeout_ms: parts.get(3).and_then(|t| t.parse().ok()),
+                    module: parts.get(4).copied().map(str::to_owned),
+                };
+                host::attach_debugger(run, kind, port, &options)?;
+                Ok(None)
+            }
             "terminal" => host::open_terminal_session(
                 "session",
                 "Execution",

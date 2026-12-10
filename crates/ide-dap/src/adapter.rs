@@ -228,6 +228,21 @@ pub fn free_port() -> std::io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
+/// Polls a loopback port until it accepts a connection or `timeout` passes: a debug
+/// agent (`jdwp`, `debugpy --listen`, `dlv --headless`) may still be starting.
+pub async fn wait_loopback_port(port: u16, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 static TOOLS_ROOT: parking_lot::RwLock<Option<PathBuf>> = parking_lot::RwLock::new(None);
 
 /// The IDE's managed tools directory (ide-tools); adapters installed there win over `PATH`.
@@ -981,6 +996,19 @@ mod tests {
         assert_eq!(pick_python(both.clone(), |_| false), Some(real.clone()));
         assert_eq!(pick_python(both, |_| true), Some(alias.clone()));
         assert_eq!(pick_python(vec![alias], |_| false), None);
+    }
+
+    /// A loopback port that opened is reported at once; a closed one is not waited for forever.
+    #[test]
+    fn wait_loopback_port_reports_whether_a_debug_agent_is_listening() {
+        let open = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = open.local_addr().unwrap().port();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            assert!(wait_loopback_port(port, Duration::from_millis(2000)).await);
+            assert!(!wait_loopback_port(free_port().unwrap(), Duration::from_millis(200)).await);
+        });
+        drop(open);
     }
 
     /// A user's `languages/python.toml` `[debugger]` is the one debugpy runs with: no other

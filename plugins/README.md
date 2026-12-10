@@ -21,7 +21,7 @@ crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, mi
 crates/ide-host/src/bin/openidea-plugin/theme-template/  # the theme new themes start from
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.23.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.24.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -428,6 +428,21 @@ are always available. Calling a gated function without its capability returns
 (Git Toolbox still shows the branch without `vcs.write`).
 
 ## 3. Writing code (Rust SDK)
+
+### API 1.24
+
+API 1.24.0 is in development on `main`. Use `engines.openidea = "^1.24"` and the
+matching SDK. Plugins for 1.23 and earlier keep working. New in 1.24:
+
+- **`host::attach_debugger(id, kind, port, &RunAttachOptions)`** (`run.attach-debugger`).
+  Attaches the IDE debugger to a loopback debug port one of the plugin's own runs opened:
+  `kind` `"java"` for a JVM listening for JDWP (`-agentlib:jdwp=…,server=y`), `"python"`
+  for `debugpy --listen`, `"go"` for a Delve `--headless` server. The port is contacted on
+  `127.0.0.1` only; `timeout_ms` (1–60 s) keeps waiting while the process starts (`None`
+  connects right away), and `module` names the directory (relative to the project root)
+  whose sources the breakpoints map to when the debugger cannot infer them. The debug
+  session follows the run: `host::stop_run` ends both. Only from a window command/event;
+  no capability beyond what `run.start` needs, and the project must be trusted.
 
 ### API 1.23
 
