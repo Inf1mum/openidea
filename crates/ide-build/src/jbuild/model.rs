@@ -22,6 +22,14 @@ pub struct ProjectModel {
     pub packaging: String,
     pub main: SourceSet,
     pub test: SourceSet,
+    /// The output folders of the project's own build (`target/classes`, `target/test-classes`),
+    /// which the IDE's prepare run redirects into its cache; `None` when the model doesn't
+    /// name them (an older extension, or a Gradle build). The IDE's build keeps them in sync
+    /// with its outputs, so what consumes `target` outside the IDE sees the classes it compiled.
+    #[serde(default)]
+    pub default_output: Option<PathBuf>,
+    #[serde(default)]
+    pub default_test_output: Option<PathBuf>,
     /// Executions in the compile phases that aren't javac (`group:artifact:goal@id`).
     #[serde(default)]
     pub other_compilers: Vec<String>,

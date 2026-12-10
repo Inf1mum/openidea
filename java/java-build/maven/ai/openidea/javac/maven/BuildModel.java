@@ -103,12 +103,18 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
     /**
      * With {@code -Dopenidea.build.output=<dir>}, every project's classes and resources go to
      * {@code <dir>/<groupId>.<artifactId>/classes} (and {@code test-classes}): the IDE's outputs,
-     * apart from what a terminal build or the language server writes to {@code target}.
+     * apart from what a terminal build or the language server writes to {@code target}. The
+     * folders the project's own build would use (usually {@code target/classes}) are remembered,
+     * so the IDE can keep them in sync with its outputs (#9365).
      */
+    private final Map<String, String[]> defaultOutputs = new HashMap<>();
+
     @Override public void afterProjectsRead(MavenSession session) {
         String output = session.getUserProperties().getProperty("openidea.build.output");
-        if (output == null) return;
         for (MavenProject project : session.getProjects()) {
+            defaultOutputs.put(project.getGroupId() + ":" + project.getArtifactId(), new String[] {
+                project.getBuild().getOutputDirectory(), project.getBuild().getTestOutputDirectory()});
+            if (output == null) continue;
             File dir = new File(output, project.getGroupId() + "." + project.getArtifactId());
             project.getBuild().setOutputDirectory(new File(dir, "classes").getAbsolutePath());
             project.getBuild().setTestOutputDirectory(new File(dir, "test-classes").getAbsolutePath());
@@ -152,6 +158,11 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
             .append(",\"artifactId\":").append(q(project.getArtifactId()))
             .append(",\"version\":").append(q(project.getVersion()))
             .append(",\"packaging\":").append(q(project.getPackaging()));
+        String[] defaults = defaultOutputs.get(project.getGroupId() + ":" + project.getArtifactId());
+        if (defaults != null) {
+            json.append(",\"defaultOutput\":").append(q(defaults[0]))
+                .append(",\"defaultTestOutput\":").append(q(defaults[1]));
+        }
         List<String> problems = new ArrayList<>();
         Map<String, Mojo> compilers = new HashMap<>();
         List<MojoExecution> configured = new ArrayList<>();

@@ -428,7 +428,11 @@ fn builds_maven_modules_with_javac_and_only_what_changed() {
     assert!(first.class_paths.contains(&f.out("t.lib/classes")), "{:?}", first.class_paths);
     assert!(f.out("t.app/classes/a/A.class").is_file());
     assert!(f.out("t.lib/classes/l/L.class").is_file());
-    assert!(!f.root.join("app/target/classes/a/A.class").exists());
+    // The classes land in the projects' own output folders too (#9365): what reads `target`
+    // outside the IDE — a plugin loader, a running tool — sees what this build compiled.
+    assert!(f.root.join("app/target/classes/a/A.class").is_file());
+    assert!(f.root.join("lib/target/classes/l/L.class").is_file());
+    assert!(f.root.join("app/target/classes/app.properties").is_file());
     assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\n");
     let steps = f.steps();
     assert!(steps[0].contains("process-resources"), "{steps:?}");
@@ -460,6 +464,7 @@ fn builds_maven_modules_with_javac_and_only_what_changed() {
     fs::remove_file(f.root.join("app/src/main/java/a/Gone.java")).unwrap();
     assert_eq!(f.steps_of_launch(), Vec::<String>::new());
     assert!(!f.out("t.app/classes/a/Gone.class").exists());
+    assert!(!f.root.join("app/target/classes/a/Gone.class").exists());
 
     // Compile errors fail the build with positioned messages.
     f.write("app/src/main/java/a/A.java", "package a;\npublic class A { int x = \"s\"; }\n");
@@ -500,6 +505,140 @@ fn builds_maven_modules_with_javac_and_only_what_changed() {
     assert_eq!(f.build(Target::Module(&f.root)).failure, None);
     assert_eq!(f.steps(), ["javac app (tests, 1 of 2 files)"]);
     assert!(f.out("t.app/test-classes/a/AggTest.class").is_file());
+}
+
+/// A standalone Maven project of the workspace, with no aggregator above it.
+const STANDALONE_POM: &str = "<project>\
+    <modelVersion>4.0.0</modelVersion>\
+    <groupId>t</groupId><artifactId>NAME</artifactId><version>1</version>\
+    <properties><maven.compiler.release>11</maven.compiler.release>\
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>\
+    <dependencies>DEPS</dependencies>\
+    </project>";
+
+#[test]
+fn installed_jar_matches_the_maven_repository_layout() {
+    let jar = Path::new("/repo/t/core/1/core-1.jar");
+    assert!(installed_jar(jar, "t", "core", "1").is_some());
+    assert!(installed_jar(jar, "t.core", "core", "1").is_none());
+    assert!(installed_jar(jar, "t", "core", "2").is_none());
+    assert!(installed_jar(jar, "other", "core", "1").is_none());
+    assert!(installed_jar(jar, "t", "other", "1").is_none());
+    assert!(installed_jar(Path::new("/repo/t/core/1/core-1-sources.jar"), "t", "core", "1").is_none());
+    assert!(installed_jar(Path::new("/repo/t/core/1/other-1.jar"), "t", "core", "1").is_none());
+    assert!(installed_jar(Path::new("/repo/t/core/1"), "t", "core", "1").is_none());
+}
+
+#[test]
+fn stale_copy_compares_the_timestamps_of_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("from.txt");
+    let to = dir.path().join("to.txt");
+    std::fs::write(&from, "x").unwrap();
+    assert!(stale_copy(&from, &to));
+    std::fs::copy(&from, &to).unwrap();
+    assert!(!stale_copy(&from, &to));
+    std::fs::write(&from, "xy").unwrap();
+    assert!(stale_copy(&from, &to));
+}
+
+/// A launch resolves the workspace projects of other Maven builds it depends on from their
+/// output folders instead of their installed jars (#9365): they are built before it, a
+/// signature change upstream recompiles it, and the classes land in each project's own
+/// `target/classes`, as a Make over the whole workspace would.
+#[test]
+fn a_launch_builds_the_workspace_modules_it_resolves_to_jars() {
+    let Some((home, mvn)) = tools() else {
+        eprintln!("skipped: needs JAVA_HOME and mvn");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let core_pom = STANDALONE_POM.replace("NAME", "core").replace("<dependencies>DEPS</dependencies>", "");
+    let server_pom = STANDALONE_POM.replace("NAME", "server").replace(
+        "<dependencies>DEPS</dependencies>",
+        "<dependencies><dependency><groupId>t</groupId><artifactId>core</artifactId><version>1</version></dependency></dependencies>",
+    );
+    write(&root, "core/pom.xml", &core_pom);
+    write(
+        &root,
+        "core/src/main/java/c/C.java",
+        "package c;\npublic class C { public static String name() { return \"core\"; } }\n",
+    );
+    write(&root, "server/pom.xml", &server_pom);
+    write(
+        &root,
+        "server/src/main/java/s/S.java",
+        "package s;\npublic class S { public static void main(String[] args) { System.out.println(c.C.name()); } }\n",
+    );
+    // The projects are independent: the launch resolves `core` from a local repository, which
+    // stays isolated from the user's own.
+    let repo = tempfile::tempdir().unwrap();
+    let local = format!("-Dmaven.repo.local={}", repo.path().display());
+    let cache = root.join(".cache");
+    let model = crate::load(&root, &cache, None);
+    assert_eq!(model.maven.as_ref().unwrap().projects.len(), 2, "{model:?}");
+    let mut f = Fixture {
+        _tmp: tmp,
+        root,
+        cache: cache.clone(),
+        model,
+        key: "",
+        service: JavaBuildService::default(),
+        events: StdMutex::default(),
+    };
+    for p in f.model.maven.as_mut().unwrap().projects.iter_mut() {
+        p.command = mvn.to_string_lossy().into_owned();
+        p.env.insert("JAVA_HOME".into(), home.to_string_lossy().into_owned());
+        p.options.push(local.clone());
+    }
+    let core = f.model.maven.as_ref().unwrap().projects.iter().find(|p| p.dir == "core").unwrap();
+    let installed = std::process::Command::new(&core.command)
+        .args(["-q", "-B", "install", &local])
+        .current_dir(f.root.join("core"))
+        .envs(&core.env)
+        .status()
+        .unwrap();
+    assert!(installed.success());
+
+    let module = f.root.join("server");
+    let launch = |f: &Fixture| f.build(Target::Launch { module: &module, test: false });
+    let first = launch(&f);
+    assert_eq!(first.failure, None, "{:?}", first.messages);
+    let core_out = cache.join("java-build/core/out/t.core/classes");
+    let server_out = cache.join("java-build/server/out/t.server/classes");
+    assert_eq!(first.class_paths[0], server_out);
+    assert!(first.class_paths.contains(&core_out), "{:?}", first.class_paths);
+    assert!(!first.class_paths.iter().any(|p| p.extension().is_some_and(|e| e == "jar")), "{:?}", first.class_paths);
+    assert!(core_out.join("c/C.class").is_file());
+    assert!(server_out.join("s/S.class").is_file());
+    let steps = f.steps();
+    assert_eq!(steps.len(), 4, "{steps:?}");
+    assert_eq!(steps[2..], ["javac core (main, 1 file)", "javac server (main, 1 file)"]);
+    assert!(steps[0].contains("process-resources") && steps[0].contains("(in server)"), "{steps:?}");
+    assert!(steps[1].contains("process-resources") && steps[1].contains("(in core)"), "{steps:?}");
+    // The classes land in each project's own output folder (#9365).
+    assert!(f.root.join("core/target/classes/c/C.class").is_file());
+    assert!(f.root.join("server/target/classes/s/S.class").is_file());
+
+    // Nothing changed anywhere: no Maven, no javac.
+    assert_eq!(f.steps(), Vec::<String>::new());
+
+    // A signature change in the workspace module compiles it and its dependent, without an
+    // install: the dependent compiled against the jar would keep calling the old API.
+    fs::remove_dir_all(f.root.join("core/target/classes")).unwrap();
+    f.write(
+        "core/src/main/java/c/C.java",
+        "package c;\npublic class C { public static String label() { return \"core 2\"; } }\n",
+    );
+    f.write(
+        "server/src/main/java/s/S.java",
+        "package s;\npublic class S { public static void main(String[] args) { System.out.println(c.C.label()); } }\n",
+    );
+    assert_eq!(f.steps(), Vec::<String>::new());
+    assert_eq!(launch(&f).failure, None);
+    assert_eq!(f.steps(), ["javac core (main, 1 file)", "javac server (main, 1 file)"]);
+    assert!(f.root.join("core/target/classes/c/C.class").is_file());
 }
 
 /// #7743: a dependency's own dependencies come before its next sibling on the classpath, as in

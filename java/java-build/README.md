@@ -25,10 +25,14 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   output to `<dir>/<groupId>.<artifactId>/classes|test-classes`, and resolves reactor
   projects to those folders. With `-Dopenidea.build.model=<file>` it writes, after the build,
   each project's source roots, classpaths, resources and the configuration maven-compiler-plugin's
-  mojos get (including the resolved `annotationProcessorPaths`), as JSON.
+  mojos get (including the resolved `annotationProcessorPaths`), plus the output folders the
+  project's own build uses (`target/classes`), as JSON.
 
 OpenIDEA runs `mvn process-resources resources:testResources` with the extension when the POMs,
-settings or generator inputs change, then compiles the launch's modules with the server.
+settings or generator inputs change, then compiles the launch's modules with the server. A launch
+also builds the workspace projects of other Maven builds it resolves to installed jars and runs
+them from their output folders instead, and keeps each project's own output folder in sync with
+the classes it compiled, so tools that read `target` see them too.
 
 ### Ignoring Maven goals during IDE compilation
 
