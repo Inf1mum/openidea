@@ -3,6 +3,7 @@ import {
   solutionFolders,
   solutionPaths,
   jsonOutput,
+  dotnetLaunchArgs,
   dotnetTestArgs,
   globalRunner,
   projectItems,
@@ -30,6 +31,11 @@ describe(".NET workspace formats and runners", () => {
         '{ // comment\n "test": { "runner": "Microsoft.Testing.Platform", }, "unused": "https://example.com/,}", }',
       ),
     ).toBe("mtp");
+    // A comment between a trailing comma and the bracket it stands before.
+    for (const comment of ["// the new runner\n", "/* the new runner */"])
+      expect(globalRunner(`{ "test": { "runner": "Microsoft.Testing.Platform", ${comment} }, ${comment} }`)).toBe(
+        "mtp",
+      );
   });
   it("keeps SDK options before the legacy MTP argument boundary", () => {
     const line = dotnetTestType.commandLine({
@@ -150,4 +156,16 @@ describe("a project's file items", () => {
       ],
     });
   });
+});
+
+it("reads a launch profile's arguments as the host's command line does", () => {
+  const profile = { profileArgs: String.raw`--in C:\temp\in "C:\My Files\a.txt"` };
+  const args = ["--in", String.raw`C:\temp\in`, String.raw`C:\My Files\a.txt`];
+  expect(dotnetLaunchArgs(profile, true)).toEqual(args);
+  // Arguments of the configuration itself replace the profile's.
+  expect(dotnetLaunchArgs({ ...profile, programArgs: String.raw`C:\x 'a b'` }, true)).toEqual([
+    String.raw`C:\x`,
+    "a b",
+  ]);
+  expect(dotnetLaunchArgs({ profileArgs: String.raw`a\ b` }, false)).toEqual(["a b"]);
 });

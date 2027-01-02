@@ -8,7 +8,6 @@ const mocks = vi.hoisted(() => ({
   notify: vi.fn(),
   startRun: vi.fn(),
   target: vi.fn(),
-  waitPort: vi.fn(async () => true),
 }));
 vi.mock("@/platform/actions", () => ({
   executeAction: mocks.action,
@@ -17,7 +16,7 @@ vi.mock("@/platform/actions", () => ({
 }));
 vi.mock("@/platform/ipc", () => ({
   call: async (p: Promise<unknown>) => p,
-  commands: { pluginDebugAttachTarget: mocks.target, debugWaitPort: mocks.waitPort },
+  commands: { pluginDebugAttachTarget: mocks.target },
 }));
 vi.mock("@/workbench/contributions", () => ({ notifications: () => ({ notify: mocks.notify }) }));
 vi.mock("@/platform/project", async () => {
@@ -111,7 +110,6 @@ describe("attachDebuggerToRun", () => {
         keepProcessOnFailure: true,
       }),
     );
-    expect(mocks.waitPort).not.toHaveBeenCalled();
   });
 
   it("falls back to the run's own module and matches by plugin operation id", async () => {
@@ -132,10 +130,9 @@ describe("attachDebuggerToRun", () => {
     );
   });
 
-  it("waits for a debugpy or Delve port first, and refuses when it never opens", async () => {
+  it("lets the debugpy or Delve connection itself wait for the port", async () => {
     useRun.setState({ sessions: [session] });
     await attachDebuggerToRun({ run: "7", kind: "python", port: 5678, timeoutMs: 10000 });
-    expect(mocks.waitPort).toHaveBeenCalledWith(5678, 10000);
     expect(mocks.attach).toHaveBeenCalledWith(
       "debug.attach",
       expect.objectContaining({
@@ -144,17 +141,13 @@ describe("attachDebuggerToRun", () => {
         hostName: "127.0.0.1",
         port: 5678,
         remoteRoot: "/work",
+        timeout: 10000,
         process: 7,
         runConfig: config,
         show: true,
         keepProcessOnFailure: true,
       }),
     );
-    mocks.waitPort.mockResolvedValueOnce(false);
-    await expect(attachDebuggerToRun({ run: "7", kind: "go", port: 2345, timeoutMs: 2000 })).rejects.toThrow(
-      "Nothing is listening on 127.0.0.1:2345",
-    );
-    expect(mocks.attach).toHaveBeenCalledTimes(1);
   });
 
   it("propagates attach errors reported by debug.attach", async () => {

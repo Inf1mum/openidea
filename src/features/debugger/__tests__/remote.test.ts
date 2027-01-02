@@ -105,6 +105,13 @@ describe("Remote JVM Debug: command line arguments for remote JVM", () => {
 });
 
 describe("remote attach requests", () => {
+  it.each(["debugpy", "delve"] as const)("lets the %s connection wait for a starting program", (adapter) => {
+    const target = { name: "x", adapter, hostName: "127.0.0.1", port: 5678, remoteRoot: "/p" };
+    const extra = (timeout?: number) => JSON.parse(targetAttachConfig({ ...target, timeout }, "/p").extraJson!);
+    expect(extra(8000)).toMatchObject({ debugServer: "127.0.0.1:5678", __debugServerTimeout: 8000 });
+    expect(extra()).not.toHaveProperty("__debugServerTimeout");
+  });
+
   it("Remote JVM Debug attaches java-debug to host:port with the module's sources", async () => {
     const c = configOf(remoteJvmType, { host: "10.0.0.5", port: "5006", module: "api" });
     const t = remoteJvmTarget(c);

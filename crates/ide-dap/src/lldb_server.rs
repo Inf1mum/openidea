@@ -275,6 +275,7 @@ mod tests {
             launch_env: Vec::new(),
             server_host: None,
             server_preamble: None,
+            server_timeout: None,
             connect: None,
             pinned: None,
             resolve_lazy_variables: false,

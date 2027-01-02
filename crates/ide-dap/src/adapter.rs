@@ -53,6 +53,8 @@ pub struct AdapterSpec {
     /// What a connection to that running adapter sends before its first message (java-debug
     /// 0.60.1+ authenticates each connection with a session token).
     pub server_preamble: Option<String>,
+    /// How long to keep trying to connect to that running adapter; `None` is the default wait.
+    pub server_timeout: Option<Duration>,
     /// `host:port` of an adapter inside another program (the Godot editor): connected to
     /// when it accepts, else `command` is started.
     pub connect: Option<String>,
@@ -207,6 +209,7 @@ pub fn resolve(config: &DebuggerConfig, cwd: PathBuf) -> AdapterSpec {
         launch_env: Vec::new(),
         server_host: None,
         server_preamble: None,
+        server_timeout: None,
         connect: config.connect.clone(),
         pinned: config.pinned.clone(),
         resolve_lazy_variables: config.resolve_lazy_variables,
@@ -243,22 +246,6 @@ pub fn parse_address(addr: &str) -> Option<(String, u16)> {
 pub fn free_port() -> std::io::Result<u16> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     Ok(listener.local_addr()?.port())
-}
-
-/// Polls loopback (`127.0.0.1` and `::1`) until `port` accepts a TCP connection or `timeout` elapses.
-pub async fn wait_loopback_port(port: u16, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok()
-            || tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port)).await.is_ok()
-        {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
 }
 
 static TOOLS_ROOT: parking_lot::RwLock<Option<PathBuf>> = parking_lot::RwLock::new(None);
@@ -801,6 +788,7 @@ impl AdapterLauncher for ProcessLauncher {
                     Some(host) => (host, CONNECT_TIMEOUT),
                     None => (LOOPBACK, Duration::from_secs(5)),
                 };
+                let timeout = spec.server_timeout.unwrap_or(timeout);
                 let mut stream = connect_with_retries(host, port, None, None, timeout).await?;
                 if let Some(preamble) = &spec.server_preamble {
                     use tokio::io::AsyncWriteExt;
@@ -1687,6 +1675,42 @@ mod tests {
         assert_eq!(received, expected);
     }
 
+    /// A headless Delve serves only its first connection, so waiting for the port must not use it up.
+    #[tokio::test]
+    async fn waiting_for_a_starting_adapter_makes_one_connection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let port = free_port().unwrap();
+        let mut spec = resolve(&builtin("delve").unwrap(), PathBuf::new());
+        spec.server_host = Some(LOOPBACK.into());
+        spec.server_timeout = Some(Duration::from_secs(20));
+        let server = async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let listener = tokio::net::TcpListener::bind((LOOPBACK, port)).await.unwrap();
+            let (mut first, _) = listener.accept().await.unwrap();
+            drop(listener);
+            let mut received = [0; 2];
+            first.read_exact(&mut received).await.unwrap();
+            received
+        };
+        let client = async {
+            let mut io = ProcessLauncher.launch(spec, Some(port)).await.unwrap();
+            io.writer.write_all(b"{}").await.unwrap();
+            io
+        };
+        let (received, _io) = tokio::join!(server, client);
+        assert_eq!(&received, b"{}");
+    }
+
+    #[tokio::test]
+    async fn the_wait_for_a_running_adapter_ends_at_its_timeout() {
+        let mut spec = resolve(&builtin("delve").unwrap(), PathBuf::new());
+        spec.server_host = Some(LOOPBACK.into());
+        spec.server_timeout = Some(Duration::from_millis(300));
+        let started = Instant::now();
+        assert!(ProcessLauncher.launch(spec, Some(free_port().unwrap())).await.is_err());
+        assert!(started.elapsed() < CONNECT_TIMEOUT, "{:?}", started.elapsed());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn gdb_version_check_probes_the_adapter_command() {
@@ -1941,14 +1965,5 @@ mod tests {
             "Only one usage of each socket address (protocol/network address/port) is normally permitted."
         )));
         assert!(!is_port_race(&IdeError::unavailable("failed to start codelldb: file not found")));
-    }
-
-    #[tokio::test]
-    async fn wait_loopback_port_reports_whether_a_debug_agent_is_listening() {
-        let open = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let port = open.local_addr().unwrap().port();
-        assert!(wait_loopback_port(port, Duration::from_millis(2000)).await);
-        drop(open);
-        assert!(!wait_loopback_port(free_port().unwrap(), Duration::from_millis(200)).await);
     }
 }

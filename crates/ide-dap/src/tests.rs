@@ -2311,8 +2311,8 @@ async fn sessions_deliver_events_to_their_owner_only() {
 
 #[test]
 fn debug_server_is_taken_from_launch_arguments() {
-    let local = |port| Some(DebugServer { host: None, port, preamble: None });
-    let remote = |host: &str, port| Some(DebugServer { host: Some(host.into()), port, preamble: None });
+    let local = |port| Some(DebugServer { host: None, port, preamble: None, timeout: None });
+    let remote = |host: &str, port| Some(DebugServer { host: Some(host.into()), port, preamble: None, timeout: None });
     let mut args = json!({"name": "x", "debugServer": 4711, "mainClass": "a.B"});
     assert_eq!(take_debug_server(&mut args).unwrap(), local(4711));
     assert!(args.get("debugServer").is_none());
@@ -2333,6 +2333,12 @@ fn debug_server_is_taken_from_launch_arguments() {
     let server = take_debug_server(&mut args).unwrap().unwrap();
     assert_eq!(server.preamble.as_deref(), Some("JavaDebug-Auth: t\r\n\r\n"));
     assert_eq!(args, json!({}));
+    // How long to wait for the port is the IDE's too, and capped.
+    let mut args = json!({"debugServer": 2345, crate::DEBUG_SERVER_TIMEOUT: 8000});
+    assert_eq!(take_debug_server(&mut args).unwrap().unwrap().timeout, Some(Duration::from_secs(8)));
+    assert_eq!(args, json!({}));
+    let mut args = json!({"debugServer": 2345, crate::DEBUG_SERVER_TIMEOUT: 600_000});
+    assert_eq!(take_debug_server(&mut args).unwrap().unwrap().timeout, Some(Duration::from_secs(60)));
 }
 
 #[test]

@@ -577,6 +577,10 @@ const MAX_REQUEST_BODY: usize = 8 << 20;
 /// Upper bound for a whole `net.start` request, which outlives the call that started it.
 const MAX_STARTED_REQUEST: Duration = Duration::from_secs(120);
 /// Upper bound for a WebSocket handshake; the call's remaining time can make it shorter.
+/// Longest default wait of a debugger for the port it attaches to (java-debug).
+const DEFAULT_ATTACH_WAIT: Duration = Duration::from_secs(30);
+/// On top of the port wait: starting the debug adapter (jdtls may still import the project).
+const ATTACH_START_GRACE: Duration = Duration::from_secs(30);
 const WEBSOCKET_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_FIND: u32 = 10_000;
 const MAX_STATUS_TEXT: usize = 128;
@@ -826,6 +830,92 @@ impl StoreData {
         self.deadline += waited;
         self.call_started += waited;
         answer.map_err(to_wit)
+    }
+
+    /// Per-host user authorization for `ssh.sftp` and `ssh.exec` (API 1.28):
+    /// `Some(_)` allows it (`true`: remembered). Wait time does not count
+    /// against the call's wall-clock budget.
+    fn ask_ssh(&mut self, root: &Path, host_id: &str, cap: Capability) -> Result<(), wit::Error> {
+        let client = self.user_invoked.then(|| self.invocation.client.clone()).flatten();
+        let subject = self.subject.clone();
+        let started = Instant::now();
+        let answer = self.host.ssh_ask_host(&subject, root, client.as_deref(), host_id, cap, &self.cancel.token());
+        let waited = started.elapsed();
+        self.deadline += waited;
+        self.call_started += waited;
+        match answer.map_err(to_wit)? {
+            Some(_) => Ok(()),
+            None => Err(wit::Error::Denied(format!("SSH host `{host_id}` is not allowed for this plugin"))),
+        }
+    }
+
+    /// Resolves a local file for `ssh.upload-file`: project-relative (requires
+    /// `project.read`), or absolute / `~/` covered by `plugin_dir`, `install_dir`,
+    /// `fs.read:`, or inside `root` under `project.read`.
+    fn ssh_upload_local_path(&self, root: &Path, path: &str) -> Result<PathBuf, wit::Error> {
+        let is_tilde = path == "~" || path.starts_with("~/") || path.starts_with("~\\");
+        let real = if is_tilde {
+            self.granted_file(path)?
+        } else if Path::new(path).is_absolute() {
+            match self.granted_file(path) {
+                Ok(real) => real,
+                Err(denied) => match self.resolve_in_project(root, path) {
+                    Ok(real) => {
+                        self.require(Capability::ProjectRead)?;
+                        real
+                    }
+                    Err(e) if e.ends_with("no such file") => {
+                        self.require(Capability::ProjectRead)?;
+                        return Err(wit::Error::NotFound(e));
+                    }
+                    Err(_) => return Err(denied),
+                },
+            }
+        } else {
+            self.require(Capability::ProjectRead)?;
+            match self.resolve_in_project(root, path) {
+                Ok(real) => real,
+                Err(e) if e.ends_with("no such file") => return Err(wit::Error::NotFound(e)),
+                Err(e) => return Err(wit::Error::Invalid(e)),
+            }
+        };
+        match std::fs::metadata(&real) {
+            Ok(meta) if meta.is_file() => Ok(real),
+            Ok(_) => Err(wit::Error::Invalid(format!("{path}: not a regular file"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(wit::Error::NotFound(format!("{path}: no such file")))
+            }
+            Err(e) => Err(wit::Error::Failed(format!("{path}: {e}"))),
+        }
+    }
+
+    /// Resolves a local destination path for `ssh.download-file`: project-relative
+    /// (requires `project.write`), or absolute / `~/` covered by `plugin_dir`,
+    /// `fs.write:`, or inside `root` under `project.write`. Also refuses paths
+    /// with unsaved editor buffers when the destination directory already exists.
+    fn ssh_download_local_path(&self, root: &Path, path: &str) -> Result<PathBuf, wit::Error> {
+        let is_tilde = path == "~" || path.starts_with("~/") || path.starts_with("~\\");
+        let real = if is_tilde {
+            self.writable_file(path)?
+        } else if Path::new(path).is_absolute() {
+            match self.writable_file(path) {
+                Ok(real) => real,
+                Err(denied) => match self.resolve_writable_in_project(root, path) {
+                    Ok(real) => {
+                        self.require(Capability::ProjectWrite)?;
+                        real
+                    }
+                    Err(_) => return Err(denied),
+                },
+            }
+        } else {
+            self.require(Capability::ProjectWrite)?;
+            self.resolve_writable_in_project(root, path).map_err(wit::Error::Invalid)?
+        };
+        if real.parent().is_some_and(Path::exists) {
+            self.host.check_file_write(&real).map_err(to_wit)?;
+        }
+        Ok(real)
     }
 
     fn pick_prompt(
@@ -5124,18 +5214,21 @@ impl bindings::openidea::plugin::run::Host for StoreData {
             }
             _ => options.timeout_ms,
         };
-        Ok(self
-            .host
-            .attach_debugger(
-                self.invocation.client.as_deref().unwrap(),
-                &id,
-                &kind,
-                port,
-                crate::PluginAttachOptions { timeout_ms, module },
-                &self.cancel.token(),
-                self.remaining(),
-            )
-            .map_err(to_wit))
+        let started = Instant::now();
+        let attached = self.host.attach_debugger(
+            self.invocation.client.as_deref().unwrap(),
+            &id,
+            &kind,
+            port,
+            crate::PluginAttachOptions { timeout_ms, module },
+            &self.cancel.token(),
+            timeout_ms.map_or(DEFAULT_ATTACH_WAIT, |ms| Duration::from_millis(ms.into())) + ATTACH_START_GRACE,
+        );
+        // The program starts meanwhile: the wait doesn't count against the call's budget.
+        let waited = started.elapsed();
+        self.deadline += waited;
+        self.call_started += waited;
+        Ok(attached.map_err(to_wit))
     }
 
     fn upsert_configuration(&mut self, draft: bindings::openidea::plugin::run::RunConfigDraft) -> Fallible<String> {
@@ -6129,6 +6222,277 @@ impl bindings::openidea::plugin::database::Host for StoreData {
         self.deadline += waited;
         self.call_started += waited;
         Ok(result.map_err(to_wit))
+    }
+}
+
+impl bindings::openidea::plugin::ssh::Host for StoreData {
+    fn list_hosts(
+        &mut self,
+        project: Resource<ProjectRes>,
+    ) -> Fallible<Vec<bindings::openidea::plugin::ssh::HostInfo>> {
+        if let Err(e) = self.require(Capability::SshRead) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        use bindings::openidea::plugin::ssh as wit_ssh;
+        Ok(self
+            .host
+            .ssh_list_hosts(&root, self.client())
+            .map(|hosts| {
+                hosts
+                    .into_iter()
+                    .map(|h| wit_ssh::HostInfo {
+                        id: h.id,
+                        name: h.name,
+                        label: h.label,
+                        host: h.host,
+                        port: h.port,
+                        user: h.user,
+                        auth: match h.auth {
+                            crate::PluginSshAuthKind::Password => wit_ssh::AuthKind::Password,
+                            crate::PluginSshAuthKind::KeyPair => wit_ssh::AuthKind::KeyPair,
+                            crate::PluginSshAuthKind::OpenSsh => wit_ssh::AuthKind::OpenSsh,
+                        },
+                        start_directory: h.start_directory,
+                        has_proxy: h.has_proxy,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+
+    fn upload_file(
+        &mut self,
+        project: Resource<ProjectRes>,
+        req: bindings::openidea::plugin::ssh::UploadRequest,
+    ) -> Fallible<bindings::openidea::plugin::ssh::TransferResult> {
+        if let Err(e) = self.require(Capability::SshSftp) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        if let Err(e) = self.ssh_upload_local_path(&root, &req.local_path) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.ask_ssh(&root, &req.host_id, Capability::SshSftp) {
+            return Ok(Err(e));
+        }
+        let local_path = match self.ssh_upload_local_path(&root, &req.local_path) {
+            Ok(p) => p,
+            Err(e) => return Ok(Err(e)),
+        };
+        let wanted = Duration::from_millis(u64::from(req.timeout_ms.unwrap_or(60_000).clamp(1, 300_000)));
+        let timeout = wanted.min(self.io_timeout());
+        let result = self.host.ssh_upload_file(
+            &root,
+            self.client(),
+            &req.host_id,
+            &local_path,
+            &req.remote_path,
+            req.preserve_mtime,
+            &self.cancel.token(),
+            timeout,
+        );
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|r| bindings::openidea::plugin::ssh::TransferResult {
+                remote_path: r.remote_path,
+                bytes: r.bytes,
+                elapsed_ms: r.elapsed_ms,
+            })
+            .map_err(to_wit))
+    }
+
+    fn download_file(
+        &mut self,
+        project: Resource<ProjectRes>,
+        req: bindings::openidea::plugin::ssh::DownloadRequest,
+    ) -> Fallible<bindings::openidea::plugin::ssh::TransferResult> {
+        if let Err(e) = self.require(Capability::SshSftp) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        if let Err(e) = self.ssh_download_local_path(&root, &req.local_path) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.ask_ssh(&root, &req.host_id, Capability::SshSftp) {
+            return Ok(Err(e));
+        }
+        let local_path = match self.ssh_download_local_path(&root, &req.local_path) {
+            Ok(p) => p,
+            Err(e) => return Ok(Err(e)),
+        };
+        if let Some(parent) = local_path.parent()
+            && !parent.exists()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            return Ok(Err(wit::Error::Failed(format!("{}: {e}", req.local_path))));
+        }
+        let wanted = Duration::from_millis(u64::from(req.timeout_ms.unwrap_or(60_000).clamp(1, 300_000)));
+        let timeout = wanted.min(self.io_timeout());
+        let result = self.host.ssh_download_file(
+            &root,
+            self.client(),
+            &req.host_id,
+            &req.remote_path,
+            &local_path,
+            &self.cancel.token(),
+            timeout,
+        );
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|r| bindings::openidea::plugin::ssh::TransferResult {
+                remote_path: r.remote_path,
+                bytes: r.bytes,
+                elapsed_ms: r.elapsed_ms,
+            })
+            .map_err(to_wit))
+    }
+
+    fn stat(
+        &mut self,
+        project: Resource<ProjectRes>,
+        host_id: String,
+        remote_path: String,
+    ) -> Fallible<Option<bindings::openidea::plugin::ssh::RemoteEntry>> {
+        if let Err(e) = self.require(Capability::SshSftp) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        if let Err(e) = self.ask_ssh(&root, &host_id, Capability::SshSftp) {
+            return Ok(Err(e));
+        }
+        let result =
+            self.host.ssh_stat(&root, self.client(), &host_id, &remote_path, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|opt| {
+                opt.map(|e| bindings::openidea::plugin::ssh::RemoteEntry {
+                    name: e.name,
+                    path: e.path,
+                    is_dir: e.is_dir,
+                    is_symlink: e.is_symlink,
+                    size: e.size,
+                    mtime: e.mtime,
+                    permissions: e.permissions,
+                })
+            })
+            .map_err(to_wit))
+    }
+
+    fn list_dir(
+        &mut self,
+        project: Resource<ProjectRes>,
+        host_id: String,
+        remote_path: String,
+    ) -> Fallible<Vec<bindings::openidea::plugin::ssh::RemoteEntry>> {
+        if let Err(e) = self.require(Capability::SshSftp) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        if let Err(e) = self.ask_ssh(&root, &host_id, Capability::SshSftp) {
+            return Ok(Err(e));
+        }
+        let result = self.host.ssh_list_dir(
+            &root,
+            self.client(),
+            &host_id,
+            &remote_path,
+            &self.cancel.token(),
+            self.io_timeout(),
+        );
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|e| bindings::openidea::plugin::ssh::RemoteEntry {
+                        name: e.name,
+                        path: e.path,
+                        is_dir: e.is_dir,
+                        is_symlink: e.is_symlink,
+                        size: e.size,
+                        mtime: e.mtime,
+                        permissions: e.permissions,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+
+    fn mkdir(&mut self, project: Resource<ProjectRes>, host_id: String, remote_path: String) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::SshSftp) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        if let Err(e) = self.ask_ssh(&root, &host_id, Capability::SshSftp) {
+            return Ok(Err(e));
+        }
+        let result =
+            self.host.ssh_mkdir(&root, self.client(), &host_id, &remote_path, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
+    }
+
+    fn remove(&mut self, project: Resource<ProjectRes>, host_id: String, remote_path: String) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::SshSftp) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        if let Err(e) = self.ask_ssh(&root, &host_id, Capability::SshSftp) {
+            return Ok(Err(e));
+        }
+        let result =
+            self.host.ssh_remove(&root, self.client(), &host_id, &remote_path, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
+    }
+
+    fn exec(
+        &mut self,
+        project: Resource<ProjectRes>,
+        req: bindings::openidea::plugin::ssh::ExecRequest,
+    ) -> Fallible<bindings::openidea::plugin::ssh::ExecResult> {
+        if let Err(e) = self.require(Capability::SshExec) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        if let Err(e) = self.ask_ssh(&root, &req.host_id, Capability::SshExec) {
+            return Ok(Err(e));
+        }
+        let wanted = Duration::from_millis(u64::from(req.timeout_ms.unwrap_or(30_000).clamp(1, 300_000)));
+        let timeout = wanted.min(self.io_timeout());
+        let host_req = crate::PluginSshExecRequest {
+            host_id: req.host_id,
+            command: req.command,
+            cwd: req.cwd,
+            stdin: req.stdin,
+            raw: req.raw,
+        };
+        let result = self.host.ssh_exec(&root, self.client(), &host_req, &self.cancel.token(), timeout);
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|r| bindings::openidea::plugin::ssh::ExecResult {
+                exit_code: r.exit_code,
+                stdout: r.stdout,
+                stderr: r.stderr,
+                truncated: r.truncated,
+                elapsed_ms: r.elapsed_ms,
+            })
+            .map_err(to_wit))
     }
 }
 /// The longest method name and params a plugin may send a language server.

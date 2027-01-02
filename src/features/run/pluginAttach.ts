@@ -64,10 +64,6 @@ export async function attachDebuggerToRun(a: {
   if (!root) throw new Error("No project");
   if (!getAction("debug.attach")) throw new Error("Debugger unavailable");
   const process = runSession.runId;
-  if (kind !== "java" && a.timeoutMs != null) {
-    const open = await call(commands.debugWaitPort(a.port, a.timeoutMs));
-    if (!open) throw new Error(`Nothing is listening on 127.0.0.1:${a.port}`);
-  }
   let attachError: string | null = null;
   const onAttachError = (message: string) => {
     attachError ??= message;
@@ -93,6 +89,7 @@ export async function attachDebuggerToRun(a: {
           hostName: "127.0.0.1",
           port: a.port,
           remoteRoot: root,
+          timeout: a.timeoutMs ?? undefined,
           process,
           runConfig: runSession.config,
           show: true,

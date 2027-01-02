@@ -30,18 +30,18 @@ interface run {
     stop: func(id: string) -> result<_, error>;
     /// Per-call options for `attach-debugger` (API 1.28).
     record attach-options {
-        /// How long the debugger may take to connect while the process starts
-        /// (1 s to 60 s; `none`: the debugger connects once, right away).
+        /// How long the debugger keeps trying to connect while the process starts
+        /// (1 s to 60 s; `none`: the debugger's default, 15 to 30 s).
         timeout-ms: option<u32>,
-        /// Directory (relative to the project root) of the module whose sources
-        /// the breakpoints map to, when the debugger cannot infer it.
+        /// "java" only: directory (relative to the project root) of the module whose
+        /// sources the breakpoints map to, when the run doesn't name one.
         module: option<string>,
     }
     /// Attaches the IDE debugger to a loopback debug port one of this plugin's runs opened
     /// (API 1.28): `kind` "java" for a JVM listening for JDWP (`-agentlib:jdwp=…,server=y`),
     /// "python" for `debugpy --listen`, "go" for a Delve `--headless` server. The port is
-    /// contacted on loopback (`127.0.0.1` / `::1`) only; `timeout-ms` keeps trying while the
-    /// process starts. The debug session follows the run: `stop` ends both, and detaching
+    /// contacted on `127.0.0.1` only, by one connection; the call returns once the debugger
+    /// is attached or failed to. The debug session follows the run: `stop` ends both, and detaching
     /// leaves the run running. Only from a window command or event.
     attach-debugger: func(id: string, kind: string, port: u16, options: attach-options) -> result<_, error>;
     /// Payload for `upsert-configuration` (API 1.21).

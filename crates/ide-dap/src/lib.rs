@@ -694,11 +694,20 @@ pub(crate) struct DebugServer {
     pub port: u16,
     /// [`DEBUG_SERVER_PREAMBLE`]: sent on connecting, before the first message.
     pub preamble: Option<String>,
+    /// [`DEBUG_SERVER_TIMEOUT`]: how long the adapter may take to start listening.
+    pub timeout: Option<std::time::Duration>,
 }
 
 /// IDE-side launch attribute next to `debugServer`, never sent to the adapter: what the
 /// connection sends first (java-debug's session token, which the IDE asked jdtls for).
 pub const DEBUG_SERVER_PREAMBLE: &str = "__debugServerPreamble";
+
+/// IDE-side launch attribute next to `debugServer`, never sent to the adapter: how many
+/// milliseconds to keep trying to connect while the program starts. The attach's own connection
+/// waits, not a probe before it: a headless Delve accepts one client only.
+pub const DEBUG_SERVER_TIMEOUT: &str = "__debugServerTimeout";
+/// Longest [`DEBUG_SERVER_TIMEOUT`].
+const MAX_DEBUG_SERVER_TIMEOUT_MS: u64 = 60_000;
 
 /// Removes `debugServer` (VS Code's "connect to a running adapter" attribute) from the
 /// launch arguments: a port (`4711`, `"4711"`) on this machine, or `"host:port"` /
@@ -708,11 +717,16 @@ pub(crate) fn take_debug_server(arguments: &mut Value) -> IdeResult<Option<Debug
         .as_object_mut()
         .and_then(|o| o.remove(DEBUG_SERVER_PREAMBLE))
         .and_then(|v| v.as_str().map(str::to_owned));
+    let timeout = arguments
+        .as_object_mut()
+        .and_then(|o| o.remove(DEBUG_SERVER_TIMEOUT))
+        .and_then(|v| v.as_u64())
+        .map(|ms| std::time::Duration::from_millis(ms.min(MAX_DEBUG_SERVER_TIMEOUT_MS)));
     let Some(v) = arguments.as_object_mut().and_then(|o| o.remove("debugServer")) else { return Ok(None) };
     let invalid = || IdeError::invalid(format!("invalid debugServer address: {v}"));
     let port_of = |p: u64| u16::try_from(p).ok().filter(|p| *p != 0);
     if let Some(p) = v.as_u64() {
-        return port_of(p).map(|port| Some(DebugServer { host: None, port, preamble })).ok_or_else(invalid);
+        return port_of(p).map(|port| Some(DebugServer { host: None, port, preamble, timeout })).ok_or_else(invalid);
     }
     let s = v.as_str().map(str::trim).ok_or_else(invalid)?;
     let (host, port) = match s.rsplit_once(':') {
@@ -723,7 +737,7 @@ pub(crate) fn take_debug_server(arguments: &mut Value) -> IdeResult<Option<Debug
         None => (None, s),
     };
     let port = port.trim().parse::<u64>().ok().and_then(port_of).ok_or_else(invalid)?;
-    Ok(Some(DebugServer { host, port, preamble }))
+    Ok(Some(DebugServer { host, port, preamble, timeout }))
 }
 
 /// A source served only through the `source` request whose `path` is no file, such as
@@ -1360,6 +1374,7 @@ impl DebugManager {
         if let Some(server) = &debug_server {
             spec.server_host = server.host.clone();
             spec.server_preamble = server.preamble.clone();
+            spec.server_timeout = server.timeout;
         }
         if config.elevated {
             if config.request != "launch" {
@@ -1496,6 +1511,7 @@ impl DebugManager {
             launch_env: Vec::new(),
             server_host: None,
             server_preamble: None,
+            server_timeout: None,
             connect: None,
             pinned: None,
             resolve_lazy_variables: false,

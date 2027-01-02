@@ -441,6 +441,8 @@ export interface TargetAttach {
   port: number;
   /** The project folder on the target. */
   remoteRoot: string;
+  /** Milliseconds to keep trying to connect while the program starts (debugpy and Delve). */
+  timeout?: number;
 }
 
 export function isTargetAttach(arg: unknown): arg is TargetAttach & { process?: number | null; runConfig?: RunConfig } {
@@ -486,13 +488,25 @@ export function xdebugListenConfig(listen: Pick<XdebugListen, "name" | "port" | 
   });
 }
 
+/** The debug session's own connection to `debugServer` waits that long (`DEBUG_SERVER_TIMEOUT` in ide-dap). */
+function withConnectTimeout(launch: LaunchConfig, timeout: number | undefined): LaunchConfig {
+  if (timeout === undefined) return launch;
+  return { ...launch, extraJson: JSON.stringify({ ...JSON.parse(launch.extraJson!), __debugServerTimeout: timeout }) };
+}
+
 /** Attach request of a `TargetAttach`: the project root maps onto the target's folder, as in Attach to Node.js. */
 export function targetAttachConfig(target: TargetAttach, root: string): LaunchConfig {
   if (target.adapter === "debugpy")
-    return debugpyAttach(target.name, root, target.hostName, target.port, { local: root, remote: target.remoteRoot });
+    return withConnectTimeout(
+      debugpyAttach(target.name, root, target.hostName, target.port, { local: root, remote: target.remoteRoot }),
+      target.timeout,
+    );
   const params = { host: target.hostName, port: String(target.port), remoteRoot: target.remoteRoot };
   if (target.adapter === "delve")
-    return remoteAttachConfig({ name: target.name, kind: GO_REMOTE, params } as unknown as RunConfig, root)!;
+    return withConnectTimeout(
+      remoteAttachConfig({ name: target.name, kind: GO_REMOTE, params } as unknown as RunConfig, root)!,
+      target.timeout,
+    );
   const launch = remoteAttachConfig({ name: target.name, kind: NODE_REMOTE, params } as unknown as RunConfig, root)!;
   // The program waits at its first line (`--inspect-brk`) only until the breakpoints are set.
   return { ...launch, extraJson: JSON.stringify({ ...JSON.parse(launch.extraJson!), continueOnAttach: true }) };

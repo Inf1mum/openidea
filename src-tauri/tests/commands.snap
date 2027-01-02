@@ -401,7 +401,6 @@ debug_threads                                trusted            project_host bin
 debug_unity_processes                        trusted            project_host bindings async
 debug_variables                              trusted            project_host bindings async
 debug_wait_for_jvm                           trusted            project_host bindings async
-debug_wait_port                              trusted            project_host bindings async
 dependency_versions                          trusted            project_host bindings async
 deploy_compare                               trusted            project_host bindings async
 deploy_coverage                              always             project_host bindings async
@@ -868,6 +867,7 @@ plugin_review_report                         always             desktop      bin
 plugin_review_save                           always             desktop      bindings async
 plugin_reviews                               always             desktop      bindings async
 plugin_revoke_net_host                       outside_restricted desktop      bindings async
+plugin_revoke_ssh_host                       outside_restricted desktop      bindings async
 plugin_roll_back                             outside_restricted desktop      bindings async
 plugin_run_anything_run                      trusted            project_host bindings async
 plugin_run_anything_suggest                  trusted            project_host bindings async

@@ -61,7 +61,7 @@ export interface DotnetWorkspace {
 export function dotnetLaunchArgs(params: Readonly<Record<string, string>>, windows: boolean): string[] {
   const override = params.programArgs?.trim() ? params.programArgs : undefined;
   const text = override ?? params.profileArgs ?? "";
-  return windows && params.profileExecutable ? parseWindowsArgs(text, override !== undefined) : parseArgs(text);
+  return windows ? parseWindowsArgs(text, override !== undefined) : parseArgs(text);
 }
 
 export function dotnetConfig(args: string[], cwd: string): RunConfig {
@@ -272,11 +272,9 @@ export function parseSolution(path: string, text: string): DotnetSolution {
 }
 
 export function globalRunner(text: string): DotnetRunner {
-  const json = JSON.parse(
-    text.replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|,\s*(?=[}\]])/g, (token) =>
-      token.startsWith('"') ? token : "",
-    ),
-  );
+  // Comments first: a trailing comma can have a comment between it and the closing bracket.
+  const bare = text.replace(/("(?:\\.|[^"\\])*")|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, (_, str?: string) => str ?? " ");
+  const json = JSON.parse(bare.replace(/("(?:\\.|[^"\\])*")|,(?=\s*[}\]])/g, (_, str?: string) => str ?? ""));
   return json.test?.runner === "Microsoft.Testing.Platform" ? "mtp" : "vstest";
 }
 
@@ -331,6 +329,16 @@ export function projectItems(
   return { itemNames: [...names.values()], linkedItems: [...linked.values()] };
 }
 
+/**
+ * The first named framework of a `TargetFrameworks` list. The list may start with a separator
+ * when it is built by appending (`$(ExtraFrameworks);net8.0` evaluates to `;net8.0`).
+ */
+const firstFramework = (list?: string) =>
+  list
+    ?.split(";")
+    .map((f) => f.trim())
+    .find(Boolean);
+
 export async function evaluateProject(
   path: string,
   configuration = "Debug",
@@ -353,8 +361,8 @@ export async function evaluateProject(
     ),
   );
   const p = data.Properties ?? {};
-  if (!framework && p.TargetFrameworks)
-    return evaluateProject(path, configuration, p.TargetFrameworks.split(";")[0], signal);
+  const first = firstFramework(p.TargetFrameworks);
+  if (!framework && first) return evaluateProject(path, configuration, first, signal);
   const packages = (data.Items?.PackageReference ?? []).map((x) => ({
     id: String(x.Identity),
     version: String(x.Version ?? ""),

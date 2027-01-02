@@ -334,9 +334,10 @@ pub struct RunStartOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunAttachOptions {
-    /// How long the debugger may take to connect while the process starts (1 s to 60 s).
+    /// How long the debugger keeps trying to connect while the process starts (1 s to 60 s;
+    /// `None`: the debugger's default, 15 to 30 s).
     pub timeout_ms: Option<u32>,
-    /// Module directory (relative to the project root) whose sources breakpoints map to.
+    /// "java" only: module directory (relative to the project root) whose sources breakpoints map to.
     pub module: Option<String>,
 }
 

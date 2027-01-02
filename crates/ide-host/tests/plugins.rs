@@ -11455,9 +11455,9 @@ fn document_sessions_fixture_loads_saves_and_releases_slot_on_close() {
 }
 
 #[cfg(unix)]
-fn run_attach_fixture() -> Arc<Fixture> {
+fn run_attach_fixture(limits: Limits) -> Arc<Fixture> {
     use std::os::unix::fs::PermissionsExt;
-    let f = Arc::new(fixture(Limits::default()));
+    let f = Arc::new(fixture(limits));
     f.install(&sample("run-attach"));
     std::fs::write(f.project.join("run-attach.marker"), "").unwrap();
     let executable = f._tmp.path().join("attach-bin");
@@ -11510,10 +11510,34 @@ fn run_attach_request(
     }
 }
 
+/// The program starts while the debugger waits for its port: longer than a command may run.
+#[cfg(unix)]
+#[test]
+fn attaching_a_debugger_does_not_use_up_the_commands_time_budget() {
+    let f = run_attach_fixture(Limits { timeout: Duration::from_secs(2), ..Limits::default() });
+    let (run, _) = run_attach_request(&f, "run", Some("server"), None).unwrap();
+    let runner = f.clone();
+    let worker = std::thread::spawn(move || {
+        runner.run("test.run-attach", "attach", Some(&format!("{run} go 2345 15000"))).map_err(|e| e.to_string())
+    });
+    let mut request = None;
+    assert!(eventually(|| {
+        for (_, event) in f.take_events() {
+            if let PluginEvent::WindowRequest { request_id, .. } = event {
+                request = Some(request_id);
+            }
+        }
+        request.is_some()
+    }));
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(f.host.answer_command("main", &request.unwrap(), CommandAnswer::Value(None)), "the call gave up");
+    assert_eq!(worker.join().unwrap(), Ok(None));
+}
+
 #[cfg(unix)]
 #[test]
 fn run_attach_fixture_attaches_to_own_run_and_refuses_foreign_stopped_and_invalid_calls() {
-    let f = run_attach_fixture();
+    let f = run_attach_fixture(Limits::default());
     let (run, request) = run_attach_request(&f, "run", Some("server --debug-port 8000"), None).unwrap();
     assert!(
         matches!(request, WindowRequest::Run { config, debug: false, .. } if config.args == ["test", "--debug-port", "8000"])
