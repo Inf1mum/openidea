@@ -1134,11 +1134,6 @@ export const commands = {
 	 *  is connected already.
 	 */
 	debugWaitForJvm: (request: RequestId, port: number) => typedError<number | null, IdeError>(__TAURI_INVOKE("debug_wait_for_jvm", { request, port })),
-	/**
-	 *  Waits up to `timeout_ms` for a loopback port to accept a connection: whether a debug
-	 *  agent the launch line starts (`jdwp`, `debugpy --listen`, `dlv --headless`) is listening.
-	 */
-	debugWaitPort: (port: number, timeoutMs: number) => typedError<boolean, IdeError>(__TAURI_INVOKE("debug_wait_port", { port, timeoutMs })),
 	dependencyVersions: (doc: DocId, offset: number | null, request: RequestId) => typedError<DependencyVersions[], IdeError>(__TAURI_INVOKE("dependency_versions", { doc, offset, request })),
 	deployCompare: (path: IpcPath, server: string | null, request: RequestId) => typedError<SyncEntry[], IdeError>(__TAURI_INVOKE("deploy_compare", { path, server, request })),
 	deployCoverage: (paths: IpcPath[]) => typedError<DeploymentCoverage[], IdeError>(__TAURI_INVOKE("deploy_coverage", { paths })),
